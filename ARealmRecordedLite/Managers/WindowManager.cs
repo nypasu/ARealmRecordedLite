@@ -1,8 +1,6 @@
 using System.Linq;
 using ARealmRecordedLite.Windows;
 using Dalamud.Interface.Windowing;
-using FFXIVClientStructs.FFXIV.Client.UI;
-using FFXIVClientStructs.FFXIV.Client.UI.Shell;
 
 namespace ARealmRecordedLite.Managers;
 
@@ -18,7 +16,6 @@ public class WindowManager
         InternalWindows.Init();
         
         Service.UiBuilder.Draw += DrawWindows;
-        Service.UiBuilder.OpenMainUi += ToggleMainWindow;
     }
 
     private static void DrawWindows()
@@ -26,8 +23,6 @@ public class WindowManager
         using var font = FontManager.UIFont?.Push();
         WindowSystem?.Draw();
     }
-
-    private static unsafe void ToggleMainWindow() => UIModule.Instance()->ExecuteMainCommand(76);
 
     public static bool AddWindow(Window? window)
     {
@@ -58,7 +53,6 @@ public class WindowManager
     internal static void Uninit()
     {
         Service.UiBuilder.Draw -= DrawWindows;
-        Service.UiBuilder.OpenMainUi -= ToggleMainWindow;
         
         InternalWindows.Uninit();
         

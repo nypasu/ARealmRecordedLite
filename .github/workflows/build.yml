@@ -43,7 +43,7 @@ jobs:
         run: |
           $proj = Get-Content ARealmRecordedLite/ARealmRecordedLite.csproj | Out-String
           $version = [regex]::Match($proj, '<Version>(.*?)</Version>').Groups[1].Value
-          if (-not $version) { $version = "1.0.8.0" }
+          if (-not $version) { $version = "1.0.9.0" }
           Write-Host "Detected version: $version"
           "version=$version" >> $env:GITHUB_OUTPUT
 

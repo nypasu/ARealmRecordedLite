@@ -113,10 +113,10 @@ public unsafe partial class ReplayListWindow : Window
             }
         }
 
-        if (Service.GameConfig.UiConfig.TryGetBool(nameof(UiConfigOption.ContentsReplayEnable), out var b) && !b)
+        if (Service.GameConfig.TryGet(UiConfigOption.ContentsReplayEnable, out bool b) && !b)
         {
             if (ImGui.Button("任务记录禁用中, 点击开启", new Vector2(ImGui.GetContentRegionAvail().X, 0)))
-                Service.GameConfig.UiConfig.Set(nameof(UiConfigOption.ContentsReplayEnable), true);
+                Service.GameConfig.Set(UiConfigOption.ContentsReplayEnable, true);
         }
 
         if (ShowPluginSettings)
@@ -360,8 +360,16 @@ public unsafe partial class ReplayListWindow : Window
         var save = false;
 
         save |= ImGui.Checkbox("在服务器信息栏显示录像图标", ref Service.Config.EnableRecordingIcon);
-        save |= ImGui.InputInt("最大自动保存文件数", ref Service.Config.MaxAutoRenamedReplays);
-        save |= ImGui.InputInt("最大回收站文件数",  ref Service.Config.MaxDeletedReplays);
+        if (ImGui.InputInt("最大自动保存文件数", ref Service.Config.MaxAutoRenamedReplays))
+        {
+            Service.Config.MaxAutoRenamedReplays = Math.Max(0, Service.Config.MaxAutoRenamedReplays);
+            save = true;
+        }
+        if (ImGui.InputInt("最大回收站文件数", ref Service.Config.MaxDeletedReplays))
+        {
+            Service.Config.MaxDeletedReplays = Math.Max(0, Service.Config.MaxDeletedReplays);
+            save = true;
+        }
 
         if (save)
             Service.Config.Save();

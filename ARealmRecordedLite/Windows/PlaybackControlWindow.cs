@@ -1,11 +1,11 @@
 ﻿using System;
-using System.Drawing;
 using System.Numerics;
 using ARealmRecordedLite.Managers;
 using ARealmRecordedLite.Utilities;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Interface;
+using Dalamud.Interface.Colors;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
@@ -34,32 +34,23 @@ public unsafe class PlaybackControlWindow : Window
 
     public static readonly float[] PresetSpeeds = [0.5f, 1, 2, 5, 10, 20];
 
-    private static bool LoadingPlayback;
     private static bool LoadedPlayback = true;
-
-    private static float LastSeek;
 
     public override void Draw()
     {
         var addon = ContentsReplayPlayer;
         if (!ContentsReplayModule.Instance()->InPlayback || addon == null)
         {
-            IsOpen = false;
-
-            LoadingPlayback = false;
-            LoadedPlayback  = false;
+            IsOpen         = false;
+            LoadedPlayback = false;
             return;
         }
-
-        if (ContentsReplayModule.Instance()->Seek != LastSeek || ContentsReplayModule.Instance()->IsPaused)
-            LastSeek = ContentsReplayModule.Instance()->Seek;
 
         if (!LoadedPlayback)
         {
             if (ContentsReplayModule.Instance()->Unknown0x720 != 0)
             {
                 ImGui.Text("录像加载中...");
-                LoadingPlayback = true;
                 return;
             }
 
@@ -76,7 +67,7 @@ public unsafe class PlaybackControlWindow : Window
         }
 
         var addonPadding = addon->Scale * 8;
-        ImGui.SetWindowPos(new Vector2(addon->X, addon->Y) + new Vector2(addonPadding) - new Vector2(0, ImGui.GetWindowHeight()));
+        ImGui.SetWindowPos(new Vector2(addon->X, addon->Y) + new Vector2(addonPadding) - new Vector2(0, ImGui.GetWindowHeight()) + ImGuiHelpers.MainViewport.Pos);
 
         using var tabBar = ImRaii.TabBar("###PlayerControlTabBar");
         if (!tabBar) return;
@@ -105,8 +96,8 @@ public unsafe class PlaybackControlWindow : Window
         var v = ReplayManager.IsWaymarkVisible;
         if (ImGui.Button(v ? FontAwesomeIcon.ToggleOn.ToIconString() : FontAwesomeIcon.ToggleOff.ToIconString()))
         {
-            ReplayManager.IsWaymarkVisible ^= true;
-            Service.Config.EnableWaymarks  ^= true;
+            ReplayManager.IsWaymarkVisible = !v;
+            Service.Config.EnableWaymarks  = !v;
             Service.Config.Save();
         }
         ImGuiOm.TooltipHover(v ? "隐藏场景标记" : "显示场景标记");
@@ -118,23 +109,21 @@ public unsafe class PlaybackControlWindow : Window
         ImGuiOm.TooltipHover("结束录像 (右键确认)");
 
         const int restartDelayMS     = 12_000;
-        var       sliderWidth        = ImGui.GetContentRegionAvail().X;
-        var       seekMS             = Math.Max((int)ContentsReplayModule.Instance()->Seek * 1000, (int)ContentsReplayModule.Instance()->ReplayChapters[0]->MS);
+        var       sliderWidth        = 250f * ImGuiHelpers.GlobalScale;
+        var       seekMS             = Math.Max((int)(ContentsReplayModule.Instance()->Seek * 1000), (int)ContentsReplayModule.Instance()->ReplayChapters[0]->MS);
         var       lastStartChapterMS = ContentsReplayModule.Instance()->ReplayChapters[FFXIVReplay.ChapterArray.FindPreviousChapterType(2)]->MS;
         var       nextStartChapterMS = ContentsReplayModule.Instance()->ReplayChapters[FFXIVReplay.ChapterArray.FindNextChapterType(2)]->MS;
         if (lastStartChapterMS >= nextStartChapterMS)
             nextStartChapterMS = ContentsReplayModule.Instance()->ReplayHeader.TotalMS;
-        var currentTime = new TimeSpan(0, 0, 0, 0, (int)(seekMS - lastStartChapterMS));
+        var maxSeekMS   = Math.Max((int)lastStartChapterMS, (int)nextStartChapterMS - restartDelayMS);
+        var currentTime = new TimeSpan(0, 0, 0, 0, Math.Max(0, seekMS - (int)lastStartChapterMS));
 
         using (ImRaii.ItemWidth(sliderWidth))
         {
             using (ImRaii.Disabled(ContentsReplayModule.Instance()->IsLoadingChapter))
             using (ImRaii.PushStyle(ImGuiStyleVar.GrabMinSize, 4))
-            {
-                ImGui.SetNextItemWidth(250f * ImGuiHelpers.GlobalScale);
-                ImGui.SliderInt($"##Time{lastStartChapterMS}", ref seekMS, (int)lastStartChapterMS, (int)nextStartChapterMS - restartDelayMS,
+                ImGui.SliderInt($"##Time{lastStartChapterMS}", ref seekMS, (int)lastStartChapterMS, maxSeekMS,
                                 currentTime.ToString("hh':'mm':'ss"), ImGuiSliderFlags.NoInput);
-            }
 
             if (ImGui.IsItemHovered())
             {
@@ -142,10 +131,8 @@ public unsafe class PlaybackControlWindow : Window
                 var hoveredPercent = hoveredWidth / sliderWidth;
                 if (hoveredPercent is >= 0.0f and <= 1.0f)
                 {
-                    var hoveredTime =
-                        new TimeSpan(0, 0, 0, 0,
-                                     (int)Math.Min(Math.Max((int)((nextStartChapterMS - lastStartChapterMS - restartDelayMS) * hoveredPercent), 0),
-                                                   nextStartChapterMS - lastStartChapterMS));
+                    var seekRangeMS = maxSeekMS - (int)lastStartChapterMS;
+                    var hoveredTime = new TimeSpan(0, 0, 0, 0, (int)(seekRangeMS * hoveredPercent));
                     ImGui.SetTooltip(hoveredTime.ToString("hh':'mm':'ss"));
 
                     if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -156,7 +143,6 @@ public unsafe class PlaybackControlWindow : Window
             }
 
             var speed = ContentsReplayModule.Instance()->Speed;
-            ImGui.SetNextItemWidth(250f * ImGuiHelpers.GlobalScale);
             if (ImGui.SliderFloat("##Speed", ref speed, 0.05f, 10.0f, "%.2fx", ImGuiSliderFlags.AlwaysClamp))
                 ContentsReplayModule.Instance()->Speed = speed;
         }
@@ -188,7 +174,7 @@ public unsafe class PlaybackControlWindow : Window
             save |= ImGui.Checkbox("启用右键精准跳转", ref Service.Config.EnableJumpToTime);
 
             ImGui.SameLine();
-            ImGui.TextColored(KnownColor.Yellow.Vector(), FontAwesomeIcon.ExclamationTriangle.ToIconString());
+            ImGui.TextColored(ImGuiColors.DalamudYellow, FontAwesomeIcon.ExclamationTriangle.ToIconString());
         }
         ImGuiOm.TooltipHover("启用本项可能导致录像显示有误");
 

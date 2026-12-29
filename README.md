@@ -1,6 +1,6 @@
 # A Realm Recorded Lite
 
-A Realm Recorded 自用精简版，适用于国服 [Dalamud](https://github.com/Dalamud-DailyRoutines/Dalamud)。
+A Realm Recorded 自用精简版，基于国服 [XIVLauncherCN (Soil)](https://github.com/AtmoOmen/FFXIVQuickLauncher)（橙月）开发与测试。
 
 ## 安装
 

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using ARealmRecordedLite.Managers;
 using Dalamud.Game.ClientState.Conditions;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -10,24 +11,13 @@ public static unsafe class Tools
 {
     public static void SetConditionFlag(ConditionFlag flag, bool b) => *(bool*)(Service.Condition.Address + (int)flag) = b;
 
-    public static string ReadCString(nint address) => Marshal.PtrToStringUTF8(address);
-    
+    public static int GetCStringByteLength(nint address) =>
+        MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)address).Length;
+
     public static void WriteCString(nint address, string str)
     {
-        try
-        {
-            for (var i = 0; i < str.Length; i++)
-            {
-                var c = str[i];
-                Marshal.WriteByte(address + i, Convert.ToByte(c));
-            }
-        }
-        catch
-        {
-            // ignored
-        }
-
-        Marshal.WriteByte(address + str.Length, 0);
+        var byteCount = Encoding.UTF8.GetBytes(str, new Span<byte>((void*)address, Encoding.UTF8.GetByteCount(str)));
+        *((byte*)address + byteCount) = 0;
     }
     
     public static AtkUnitBase* GetAddonByName(string name) => GetAddonByName<AtkUnitBase>(name);

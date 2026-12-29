@@ -104,7 +104,7 @@ public static unsafe class ReplayManager
     private static          byte*   waymarkToggle;
 
     private static readonly CompSig ContentDirectorOffsetSig = new("F6 81 ?? ?? ?? ?? ?? 75 ?? 85 FF 75");
-    private static          short   contentDirectorOffset;
+    private static          int     contentDirectorOffset;
 
     private static readonly CompSig DisplaySelectedDutyRecordingSig = new("E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 39 6E 34");
 
@@ -158,6 +158,7 @@ public static unsafe class ReplayManager
     private static byte                SeekingChapter;
     private static uint                SeekingOffset;
     private static bool                WasInPlayback;
+    private static bool                IsInPlaybackUpdate;
     private static FFXIVReplay.Header? CustomSlotPrevHeader;
 
     public static void RestoreCustomSlotHeader()
@@ -172,13 +173,13 @@ public static unsafe class ReplayManager
 
     public static bool IsWaymarkVisible
     {
-        get => (*waymarkToggle & 2) != 0;
+        get => (*waymarkToggle & 2) == 0;
         set
         {
             if (value)
-                *waymarkToggle |= 2;
-            else
                 *waymarkToggle = (byte)(*waymarkToggle & ~2);
+            else
+                *waymarkToggle |= 2;
         }
     }
 
@@ -186,23 +187,28 @@ public static unsafe class ReplayManager
     {
         Service.Toast.Toast += OnToast;
 
-        var address = Service.SigScanner.ScanModule("48 39 43 ?? 0F 83 ?? ?? ?? ?? 48 8B 4B");
-
         GetReplayDataSegmentHook ??= GetReplayDataSegmentSig.GetHook<GetReplayDataSegmentDelegate>(GetReplayDataSegmentDetour);
-        CreateGetReplaySegmentHookPatch ??= new
-        (
-            address,
-            [
-                0x48, 0x8B, 0xCB,
-                0xE8, .. BitConverter.GetBytes((int)(GetReplayDataSegmentHook.Address - (address + 0x8))),
-                0x4C, 0x8B, 0xF0,
-                0xEB, 0x3A,
-                0x90
-            ]
-        );
+
+        if (Service.SigScanner.TryScanModule("48 39 43 ?? 0F 83 ?? ?? ?? ?? 48 8B 4B", out var address))
+        {
+            GetReplayDataSegmentHook.Enable();
+            CreateGetReplaySegmentHookPatch ??= new
+            (
+                address,
+                [
+                    0x48, 0x8B, 0xCB,
+                    0xE8, .. BitConverter.GetBytes((int)(GetReplayDataSegmentHook.Address - (address + 0x8))),
+                    0x4C, 0x8B, 0xF0,
+                    0xEB, 0x3A,
+                    0x90
+                ]
+            );
+            CreateGetReplaySegmentHookPatch.Enable();
+        }
+        else
+            Service.Log.Warning("未能定位 CreateGetReplaySegmentHookPatch 签名");
 
         RemoveProcessingLimitPatch.Enable();
-        CreateGetReplaySegmentHookPatch.Enable();
         RemoveRecordReadyToastPatch.Enable();
         AlwaysRecordPatch.Enable();
         SeIsABunchOfClownsPatch.Enable();
@@ -211,7 +217,7 @@ public static unsafe class ReplayManager
         ReplaceLocalPlayerNamePatch.Enable();
 
         waymarkToggle                = WaymarkToggleSig.GetStatic<byte>() + 0x48;
-        contentDirectorOffset        = *ContentDirectorOffsetSig.ScanText<short>();
+        contentDirectorOffset        = *(int*)(ContentDirectorOffsetSig.ScanText() + 2);
         displaySelectedDutyRecording = DisplaySelectedDutyRecordingSig.GetDelegate<DisplaySelectedDutyRecordingDelegate>();
         deleteCharacterAtIndex       = DeleteCharacterAtIndexSig.GetDelegate<DeleteCharacterAtIndexDelegate>();
 
@@ -334,12 +340,15 @@ public static unsafe class ReplayManager
         EventBeginHook = null;
 
         ProcessEventEndHook?.Dispose();
-        ProcessEventEndHook  = null;
-        eventQueueSizeOffset = 0;
+        ProcessEventEndHook   = null;
+        eventQueueSizeOffset  = 0;
+        contentDirectorOffset = 0;
 
         Service.Toast.Toast -= OnToast;
 
-        WasInPlayback = false;
+        WasInPlayback      = false;
+        IsInPlaybackUpdate = false;
+        ResetSeekState();
         RestoreCustomSlotHeader();
 
         if (LoadedReplay == null) return;
@@ -435,9 +444,15 @@ public static unsafe class ReplayManager
 
     private static void PlaybackUpdateDetour(ContentsReplayModule* contentsReplayModule)
     {
-        GetReplayDataSegmentHook?.Enable();
-        PlaybackUpdateHook.Original(contentsReplayModule);
-        GetReplayDataSegmentHook?.Disable();
+        IsInPlaybackUpdate = true;
+        try
+        {
+            PlaybackUpdateHook.Original(contentsReplayModule);
+        }
+        finally
+        {
+            IsInPlaybackUpdate = false;
+        }
 
         ReplayFileManager.UpdateAutoRename();
 
@@ -450,6 +465,7 @@ public static unsafe class ReplayManager
             if (WasInPlayback)
             {
                 WasInPlayback = false;
+                ResetSeekState();
                 RestoreCustomSlotHeader();
             }
             return;
@@ -463,7 +479,9 @@ public static unsafe class ReplayManager
     }
 
     public static FFXIVReplay.DataSegment* GetReplayDataSegmentDetour(ContentsReplayModule* contentsReplayModule) =>
-        GetReplayDataSegment(contentsReplayModule);
+        IsInPlaybackUpdate
+            ? GetReplayDataSegment(contentsReplayModule)
+            : GetReplayDataSegmentHook!.Original(contentsReplayModule);
 
     private static void OnSetChapterDetour(ContentsReplayModule* contentsReplayModule, byte chapter)
     {
@@ -486,7 +504,7 @@ public static unsafe class ReplayManager
 
         try
         {
-            if (a3 > 64 || addonSheetRow != 3079 || !Service.PI.UiBuilder.ShouldModifyUi) return ret;
+            if (ret == nint.Zero || a3 is <= 0 or > 64 || addonSheetRow != 3079 || !Service.UiBuilder.ShouldModifyUi) return ret;
 
             var currentChapterMS = ContentsReplayModule.Instance()->ReplayChapters[a3 - 1]->MS;
             var nextChapterMS    = a3 < 64 ? ContentsReplayModule.Instance()->ReplayChapters[a3]->MS : ContentsReplayModule.Instance()->ReplayHeader.TotalMS;
@@ -494,7 +512,7 @@ public static unsafe class ReplayManager
                 nextChapterMS = ContentsReplayModule.Instance()->ReplayHeader.TotalMS;
 
             var timespan = new TimeSpan(0, 0, 0, 0, (int)(nextChapterMS - currentChapterMS));
-            WriteCString(ret + ReadCString(ret).Length, $" ({(int)timespan.TotalMinutes:D2}:{timespan.Seconds:D2})");
+            WriteCString(ret + GetCStringByteLength(ret), $" ({(int)timespan.TotalMinutes:D2}:{timespan.Seconds:D2})");
         }
         catch (Exception e)
         {
@@ -507,7 +525,7 @@ public static unsafe class ReplayManager
     private static bool DisplayRecordingOnDTRBarDetour(nint agent) =>
         Service.Config.EnableRecordingIcon           &&
         ContentsReplayModule.Instance()->IsRecording &&
-        Service.PI.UiBuilder.ShouldModifyUi;
+        Service.UiBuilder.ShouldModifyUi;
 
     private static void ContentDirectorSynchronizeDetour(nint contentDirector)
     {
@@ -521,8 +539,8 @@ public static unsafe class ReplayManager
     }
 
     private static nint EventBeginDetour(nint a1, nint a2) =>
-        !ContentsReplayModule.Instance()->InPlayback                                                      ||
-        !Service.GameConfig.UiConfig.TryGetBool(nameof(UiConfigOption.CutsceneSkipIsContents), out var b) ||
+        !ContentsReplayModule.Instance()->InPlayback                                  ||
+        !Service.GameConfig.TryGet(UiConfigOption.CutsceneSkipIsContents, out bool b) ||
         !b
             ? EventBeginHook.Original(a1, a2)
             : nint.Zero;
@@ -614,8 +632,7 @@ public static unsafe class ReplayManager
 
         if (QuickLoadChapter < 2) return;
 
-        var seekedTime = contentsReplayModule->ReplayChapters[SeekingChapter]->MS;
-        if (seekedTime > (int)(contentsReplayModule->Seek * 1000)) return;
+        if (contentsReplayModule->ReplayChapters[SeekingChapter]->MS > (uint)(contentsReplayModule->Seek * 1000)) return;
 
         DoQuickLoad();
     }
@@ -640,6 +657,9 @@ public static unsafe class ReplayManager
 
     public static void OnSetChapter(ContentsReplayModule* contentsReplayModule, byte chapter)
     {
+        QuickLoadChapter = 0;
+        SeekingChapter   = 0;
+
         if (!Service.Config.EnableQuickLoad                   ||
             chapter                                      <= 0 ||
             contentsReplayModule->ReplayChapters.Length  < 2  ||
@@ -647,7 +667,6 @@ public static unsafe class ReplayManager
             return;
 
         QuickLoadChapter = chapter;
-        SeekingChapter   = 0;
         DoQuickLoad();
     }
 
@@ -671,8 +690,18 @@ public static unsafe class ReplayManager
         return true;
     }
 
+    private static void ResetSeekState()
+    {
+        QuickLoadChapter = 0;
+        SeekingChapter   = 0;
+        SeekingOffset    = 0;
+        ForceFastForwardPatch.Disable();
+    }
+
     public static bool UnloadReplay()
     {
+        ResetSeekState();
+
         if (LoadedReplay == null) return false;
 
         Marshal.FreeHGlobal((nint)LoadedReplay);
@@ -696,14 +725,6 @@ public static unsafe class ReplayManager
 
         ContentsReplayModule.Instance()->OverallDataOffset = offset;
         ContentsReplayModule.Instance()->Seek              = segment->MS / 1000f;
-    }
-
-    public static void JumpToTimeBeforeChapter(byte chapter, uint ms)
-    {
-        var jumpChapter = ContentsReplayModule.Instance()->ReplayChapters[chapter];
-        if (jumpChapter == null) return;
-
-        JumpToTime(jumpChapter->MS > ms ? jumpChapter->MS - ms : 0);
     }
 
     public static void SeekToTime(uint ms)
@@ -751,6 +772,21 @@ public static unsafe class ReplayManager
             return;
         }
 
+        var prevRestart = ContentsReplayModule.Instance()->ReplayChapters.FindPreviousChapterType(QuickLoadChapter, 2);
+        if (prevRestart == 0)
+        {
+            ReplaySection(0, QuickLoadChapter);
+            return;
+        }
+
+        var chapterMS = ContentsReplayModule.Instance()->ReplayChapters[prevRestart]->MS;
+        var targetMS  = chapterMS > 15_000 ? chapterMS - 15_000 : 0;
+        if (targetMS <= (uint)(ContentsReplayModule.Instance()->Seek * 1000))
+        {
+            ReplaySection(0, QuickLoadChapter);
+            return;
+        }
+
         for (var i = 0; i < 100; i++)
         {
             var o = CharacterManager.Instance()->BattleCharas[i].Value;
@@ -758,7 +794,7 @@ public static unsafe class ReplayManager
                 DeleteCharacterAtIndex(i);
         }
 
-        JumpToTimeBeforeChapter(ContentsReplayModule.Instance()->ReplayChapters.FindPreviousChapterType(QuickLoadChapter, 2), 15_000);
+        JumpToTime(targetMS);
         ReplaySection(0, QuickLoadChapter);
     }
 

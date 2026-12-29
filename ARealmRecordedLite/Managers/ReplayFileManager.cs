@@ -84,7 +84,7 @@ public unsafe partial class ReplayFileManager
                     AutoRenameReplay(contentId, title, header);
                     if (Service.PlayerState.ContentId == contentId)
                         ContentsReplayModule.SetSavedReplayCIDs(contentId);
-                }, TimeSpan.Zero, 30);
+                }, TimeSpan.FromMilliseconds(500));
                 break;
         }
     }
@@ -194,12 +194,6 @@ public unsafe partial class ReplayFileManager
     {
         CancelReplayScan();
         replayList = null;
-    }
-
-    public static List<(FileInfo, FFXIVReplay)> GetReplayList()
-    {
-        CancelReplayScan();
-        return replayList = ReadReplayList(ReplayFolder, AutoRenamedFolder, Service.Config.MaxAutoRenamedReplays > 0);
     }
 
     private static List<(FileInfo, FFXIVReplay)> ReadReplayList(
@@ -321,7 +315,7 @@ public unsafe partial class ReplayFileManager
         }
 
         if (attempt < 9)
-            Service.Framework.RunOnTick(() => AutoRenameReplay(contentId, title, recordedHeader, attempt + 1), TimeSpan.Zero, 30);
+            Service.Framework.RunOnTick(() => AutoRenameReplay(contentId, title, recordedHeader, attempt + 1), TimeSpan.FromMilliseconds(500));
         else
             Service.Log.Warning("未找到当前客户端已写入完成的录像文件，已跳过自动重命名");
     }
@@ -342,12 +336,14 @@ public unsafe partial class ReplayFileManager
 
             _ = System.Threading.Tasks.Task.Run(() => TryCompressNtfsFile(destination));
 
-            var renamedFiles = new DirectoryInfo(autoRenamedFolder).GetFiles().Where(f => f.Extension == ".dat").ToList();
-            while (renamedFiles.Count > Service.Config.MaxAutoRenamedReplays)
-            {
-                DeleteReplay(renamedFiles.OrderBy(f => f.CreationTime).First(), refreshList: false);
-                renamedFiles = new DirectoryInfo(autoRenamedFolder).GetFiles().Where(f => f.Extension == ".dat").ToList();
-            }
+            var renamedFiles = new DirectoryInfo(autoRenamedFolder)
+                               .GetFiles()
+                               .Where(f => f.Extension == ".dat")
+                               .OrderBy(f => f.CreationTime)
+                               .ToList();
+            var excessCount = renamedFiles.Count - Service.Config.MaxAutoRenamedReplays;
+            for (var i = 0; i < excessCount; i++)
+                DeleteReplay(renamedFiles[i], refreshList: false);
 
             InvalidateReplayList();
 
@@ -382,18 +378,20 @@ public unsafe partial class ReplayFileManager
 
                 file.MoveTo(Path.Combine(DeletedFolder, file.Name), true);
 
-                var deletedFiles = deletedDirectory.GetFiles().Where(f => f.Extension == ".dat").ToList();
-                while (deletedFiles.Count > Service.Config.MaxDeletedReplays)
-                {
-                    deletedFiles.OrderBy(f => f.CreationTime).First().Delete();
-                    deletedFiles = deletedDirectory.GetFiles().Where(f => f.Extension == ".dat").ToList();
-                }
+                var deletedFiles = deletedDirectory
+                                   .GetFiles()
+                                   .Where(f => f.Extension == ".dat")
+                                   .OrderBy(f => f.CreationTime)
+                                   .ToList();
+                var excessCount = deletedFiles.Count - Service.Config.MaxDeletedReplays;
+                for (var i = 0; i < excessCount; i++)
+                    deletedFiles[i].Delete();
             }
             else
                 file.Delete();
 
             if (refreshList)
-                GetReplayList();
+                InvalidateReplayList();
         }
         catch (Exception e)
         {
@@ -406,6 +404,8 @@ public unsafe partial class ReplayFileManager
         var archivableReplays = ReplayList.Where(t => !t.Item2.ReplayHeader.IsPlayable && t.Item1.Directory?.Name == "replay").ToArray();
         if (archivableReplays.Length == 0) return;
 
+        var backupPath    = $"{ArchiveZip}.BACKUP";
+        var hasBackup     = false;
         var restoreBackup = true;
 
         try
@@ -418,9 +418,10 @@ public unsafe partial class ReplayFileManager
                 {
                     var prevPosition = zipFileStream.Position;
                     zipFileStream.Position = 0;
-                    using var zipBackupFileStream = new FileStream($"{ArchiveZip}.BACKUP", FileMode.Create);
+                    using var zipBackupFileStream = new FileStream(backupPath, FileMode.Create);
                     zipFileStream.CopyTo(zipBackupFileStream);
                     zipFileStream.Position = prevPosition;
+                    hasBackup              = true;
                 }
 
                 foreach (var (file, _) in archivableReplays)
@@ -436,16 +437,19 @@ public unsafe partial class ReplayFileManager
 
             restoreBackup = false;
 
+            if (hasBackup)
+                File.Delete(backupPath);
+
             foreach (var (file, _) in archivableReplays)
                 file.Delete();
         }
         catch (Exception e)
         {
-            if (restoreBackup)
+            if (restoreBackup && hasBackup)
                 try
                 {
-                    using var zipBackupFileStream = new FileStream($"{ArchiveZip}.BACKUP", FileMode.Open);
-                    using var zipFileStream       = new FileStream(ArchiveZip,             FileMode.Create);
+                    using var zipBackupFileStream = new FileStream(backupPath, FileMode.Open);
+                    using var zipFileStream       = new FileStream(ArchiveZip, FileMode.Create);
                     zipBackupFileStream.CopyTo(zipFileStream);
                 }
                 catch
@@ -456,7 +460,7 @@ public unsafe partial class ReplayFileManager
             Service.Log.Error(e, "尝试归档录像时发生错误");
         }
 
-        GetReplayList();
+        InvalidateReplayList();
     }
 
     public static void SetDutyRecorderMenuSelection(nint agent, byte slot)
@@ -493,7 +497,7 @@ public unsafe partial class ReplayFileManager
 
             ContentsReplayModule.Instance()->SavedReplayHeaders[slot] = header;
             SetDutyRecorderMenuSelection(agent, slot);
-            GetReplayList();
+            InvalidateReplayList();
         }
         catch (Exception e)
         {
@@ -505,6 +509,7 @@ public unsafe partial class ReplayFileManager
     {
         try
         {
+            Directory.CreateDirectory(ReplayFolder);
             Process.Start(new ProcessStartInfo
             {
                 FileName        = ReplayFolder,
